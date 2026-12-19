@@ -17,6 +17,7 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -59,7 +60,7 @@ class StoreActivity : Activity() {
         column.addView(ScrollView(this).apply {
             clipToPadding = false
             setPadding(0, dp(14), 0, dp(8))
-            addView(results)
+            addView(results, FrameLayout.LayoutParams(-1, -2))
         }, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(column)
         load()
@@ -94,15 +95,17 @@ class StoreActivity : Activity() {
         results.removeAllViews()
         val columns = if (resources.configuration.screenWidthDp >= 640) 2 else 1
         for (group in releases.chunked(columns)) {
-            val row = LinearLayout(this)
-            for ((index, release) in group.withIndex()) {
-                row.addView(appCard(release), LinearLayout.LayoutParams(0, -1, 1f).apply {
-                    if (index > 0) marginStart = dp(12)
-                })
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                weightSum = columns.toFloat()
+                baselineAligned = false
             }
-            if (group.size < columns) {
-                row.addView(Space(this), LinearLayout.LayoutParams(0, 1, 1f).apply {
-                    marginStart = dp(12)
+            for ((index, release) in group.withIndex()) {
+                row.addView(appCard(release), LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (columns > 1) {
+                        if (index > 0) marginStart = dp(6)
+                        if (index < columns - 1) marginEnd = dp(6)
+                    }
                 })
             }
             results.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
