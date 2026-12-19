@@ -25,21 +25,22 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Space
 import android.widget.TextView
+import android.widget.Toast
 import java.net.URL
 
 class StoreActivity : Activity() {
     private lateinit var status: TextView
-    private lateinit var installStatus: TextView
-    private lateinit var downloadProgress: ProgressBar
-    private lateinit var refreshButton: Button
     private lateinit var results: LinearLayout
     private var releases = emptyList<StoreRelease>()
     private var loading = false
-    private var pending = false
+    private var downloadingPackage: String? = null
+    private var downloadButton: Button? = null
+    private var downloadLabel = ""
+    private var submittedPackage: String? = null
+    private val pending: Boolean get() = downloadingPackage != null
     private var hasCatalog = false
     private val main = Handler(Looper.getMainLooper())
     private val autoRefresh = object : Runnable {
@@ -50,7 +51,8 @@ class StoreActivity : Activity() {
     }
     private val installResultListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == StoreInstaller.LAST_INSTALL) {
-            showInstallResult()
+            val result = StoreInstaller.lastInstallResult(this)
+            if (result?.packageName == submittedPackage) submittedPackage = null
             refreshRows()
         }
     }
@@ -63,40 +65,19 @@ class StoreActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(12), dp(24), dp(12))
         }
-        val header = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = surface(PANEL, 22, OUTLINE)
-            setPadding(dp(20), dp(12), dp(12), dp(12))
+        val title = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(4), dp(4), 0)
         }
-        val title = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        title.addView(label("CarDock 应用商店", 25, strong = true))
+        title.addView(label("CarDock 应用商店", 25, strong = true).apply {
+            setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), Color.BLACK)
+        })
         status = label("正在加载应用…", 14, MUTED).apply {
             maxLines = 2
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         title.addView(status)
-        installStatus = label("", 14, MUTED).apply {
-            maxLines = 2
-            visibility = View.GONE
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        title.addView(installStatus)
-        downloadProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progressTintList = ColorStateList.valueOf(ACCENT)
-            progressBackgroundTintList = ColorStateList.valueOf(CONTROL)
-            indeterminateTintList = ColorStateList.valueOf(ACCENT)
-            contentDescription = "下载进度"
-            visibility = View.GONE
-        }
-        title.addView(downloadProgress, LinearLayout.LayoutParams(-1, dp(12)).apply {
-            topMargin = dp(4)
-        })
-        header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        refreshButton = action("刷新") { load() }
-        header.addView(refreshButton,
-            LinearLayout.LayoutParams(dp(80), dp(48)).apply { marginStart = dp(8) })
-        column.addView(header)
+        column.addView(title)
         results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(ScrollView(this).apply {
             clipToPadding = false
@@ -109,7 +90,6 @@ class StoreActivity : Activity() {
     override fun onStart() {
         super.onStart()
         StoreInstaller.installResults(this).registerOnSharedPreferenceChangeListener(installResultListener)
-        showInstallResult()
     }
 
     override fun onResume() {
@@ -132,20 +112,17 @@ class StoreActivity : Activity() {
     private fun load() {
         if (loading || pending) return
         loading = true
-        updateRefreshButton()
         Thread {
             val result = runCatching { StoreRelease.catalog(SERVER_URL) }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 loading = false
-                updateRefreshButton()
                 result.onSuccess { next ->
                     val changed = next != releases
                     releases = next
                     hasCatalog = true
                     status.text = if (next.isEmpty()) "暂无上架应用" else "${next.size} 款应用"
                     if (changed) refreshRows()
-                    showInstallResult()
                 }.onFailure {
                     status.text = if (hasCatalog) "刷新失败，保留上次应用目录" else "目录加载失败：${it.message}"
                 }
@@ -153,30 +130,8 @@ class StoreActivity : Activity() {
         }.start()
     }
 
-    private fun updateRefreshButton() {
-        refreshButton.isEnabled = !pending && !loading
-        refreshButton.alpha = if (refreshButton.isEnabled) 1f else 0.54f
-    }
-
-    private fun showInstallResult(): Boolean {
-        if (pending) return false
-        val result = StoreInstaller.lastInstallResult(this) ?: return false
-        val release = releases.find { it.packageName == result.packageName }
-        val name = release?.let(::displayName) ?: result.packageName
-        setInstallStatus(when (result.status) {
-            "success" -> "$name 安装成功"
-            "pending" -> "$name 等待系统确认"
-            else -> "$name 安装失败：${result.message}"
-        })
-        return true
-    }
-
-    private fun setInstallStatus(message: String) {
-        installStatus.text = message
-        installStatus.visibility = View.VISIBLE
-    }
-
     private fun refreshRows() {
+        downloadButton = null
         results.removeAllViews()
         val columns = if (resources.configuration.screenWidthDp >= 640) 2 else 1
         for (group in releases.chunked(columns)) {
@@ -203,6 +158,12 @@ class StoreActivity : Activity() {
         val compatible = Build.VERSION.SDK_INT >= release.minSdk
         val needsInstall = installed == null || installed < release.version
         val name = displayName(release)
+        val latestOutcome = StoreInstaller.lastInstallResult(this)
+        val outcome = latestOutcome?.takeIf { it.packageName == release.packageName }
+        val downloading = downloadingPackage == release.packageName
+        val awaitingConfirmation = outcome?.status == "pending"
+        val installing = submittedPackage == release.packageName
+        val canStartInstall = !pending && submittedPackage == null && latestOutcome?.status != "pending"
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(14))
@@ -247,23 +208,30 @@ class StoreActivity : Activity() {
             LinearLayout.LayoutParams(0, -2, 1f))
         if (release.versionCount > 1) {
             footer.addView(action("版本") { showVersions(release) }.apply {
-                isEnabled = !pending
+                isEnabled = canStartInstall
             }, LinearLayout.LayoutParams(dp(64), dp(48)).apply { marginEnd = dp(8) })
         }
         val actionText = when {
+            downloading -> downloadLabel
+            awaitingConfirmation -> "等待确认"
+            installing -> "安装中"
             needsInstall && !compatible -> "不兼容"
+            needsInstall && outcome?.status == "failure" -> "失败 · 重试"
             installed == null -> "安装"
             needsInstall -> "更新"
             launch != null -> "打开"
             else -> "已安装"
         }
-        footer.addView(action(actionText, primary = needsInstall && compatible) {
+        val actionButton = action(actionText, primary = needsInstall && compatible) {
             if (needsInstall) install(release) else launch?.let { startActivity(it) }
         }.apply {
-            isEnabled = if (needsInstall) compatible && !pending else launch != null
-            alpha = if (isEnabled) 1f else 0.54f
+            isEnabled = !downloading && !awaitingConfirmation && !installing &&
+                (if (needsInstall) compatible && canStartInstall else launch != null)
+            alpha = if (isEnabled || downloading || awaitingConfirmation || installing) 1f else 0.54f
             contentDescription = "$actionText $name"
-        }, LinearLayout.LayoutParams(dp(88), dp(48)))
+        }
+        if (downloading) downloadButton = actionButton
+        footer.addView(actionButton, LinearLayout.LayoutParams(dp(104), dp(48)))
         card.addView(footer)
         return card
     }
@@ -311,57 +279,50 @@ class StoreActivity : Activity() {
         runCatching { packageManager.getPackageInfo(packageName, 0).version() }.getOrNull()
 
     private fun install(release: StoreRelease) {
+        if (pending || submittedPackage != null || StoreInstaller.lastInstallResult(this)?.status == "pending") return
         if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
-            setInstallStatus("请允许 CarDock 安装未知应用，返回后再次点击安装")
+            Toast.makeText(this, "允许 CarDock 安装未知应用后，再点一次安装", Toast.LENGTH_LONG).show()
             runCatching {
                 startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             }
             return
         }
-        pending = true
-        updateRefreshButton()
+        val name = displayName(release)
+        downloadingPackage = release.packageName
+        downloadLabel = "连接中"
         StoreInstaller.installResults(this).edit().remove(StoreInstaller.LAST_INSTALL).apply()
         refreshRows()
-        val name = displayName(release)
-        val size = Formatter.formatShortFileSize(this, release.size)
-        setInstallStatus("正在连接 · $name")
-        downloadProgress.isIndeterminate = true
-        downloadProgress.visibility = View.VISIBLE
         val context = applicationContext
         Thread {
             val result = runCatching {
-                StoreInstaller.submit(context, release, onProgress = { bytes, percent ->
-                    runOnUiThread {
-                        if (!isDestroyed && pending) {
-                            val downloaded = Formatter.formatShortFileSize(this, bytes)
-                            setInstallStatus("$name · $percent% · $downloaded / $size")
-                            downloadProgress.isIndeterminate = false
-                            downloadProgress.progress = percent
-                        }
-                    }
+                StoreInstaller.submit(context, release, onProgress = { _, percent ->
+                    runOnUiThread { updateDownloadLabel(name, "下载 $percent%") }
                 }, onVerifying = {
-                    runOnUiThread {
-                        if (!isDestroyed && pending) {
-                            setInstallStatus("正在校验 $name…")
-                            downloadProgress.isIndeterminate = true
-                        }
-                    }
+                    runOnUiThread { updateDownloadLabel(name, "校验中") }
                 })
             }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                pending = false
-                downloadProgress.visibility = View.GONE
-                updateRefreshButton()
-                if (!showInstallResult()) {
-                    setInstallStatus(result.fold(
-                        onSuccess = { "已提交 $name，请查看系统安装提示" },
-                        onFailure = { "安装未提交：${it.message}" },
-                    ))
+                downloadingPackage = null
+                val outcome = StoreInstaller.lastInstallResult(this)
+                if (result.isSuccess && outcome?.packageName != release.packageName) {
+                    submittedPackage = release.packageName
+                }
+                result.onFailure {
+                    Toast.makeText(this, it.message ?: "安装未提交", Toast.LENGTH_LONG).show()
                 }
                 refreshRows()
             }
         }.start()
+    }
+
+    private fun updateDownloadLabel(name: String, label: String) {
+        if (isDestroyed || !pending) return
+        downloadLabel = label
+        downloadButton?.let {
+            it.text = label
+            it.contentDescription = "$name $label"
+        }
     }
 
     private fun label(value: String, size: Int, color: Int = TEXT, strong: Boolean = false) =
