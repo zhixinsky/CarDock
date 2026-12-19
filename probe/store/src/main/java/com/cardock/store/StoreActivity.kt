@@ -98,7 +98,7 @@ class StoreActivity : Activity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 weightSum = columns.toFloat()
-                baselineAligned = false
+                setBaselineAligned(false)
             }
             for ((index, release) in group.withIndex()) {
                 row.addView(appCard(release), LinearLayout.LayoutParams(0, -2, 1f).apply {
