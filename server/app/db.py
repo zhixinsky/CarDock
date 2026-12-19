@@ -1,5 +1,6 @@
-import json
 import hashlib
+import json
+import logging
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -7,6 +8,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import apkmeta, config
+
+logger = logging.getLogger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
@@ -382,10 +385,17 @@ def scan_apk_dir(channel: Optional[str] = None) -> int:
         target = target_dir / f"{version_code}.apk"
 
         if target.exists():
-            if target.stat().st_size == apk.stat().st_size:
-                apk.unlink()
-            else:
-                apk.replace(target)
+            with target.open("rb") as published_file, apk.open("rb") as inbox_file:
+                matches = hashlib.file_digest(published_file, "sha256").digest() == hashlib.file_digest(
+                    inbox_file, "sha256"
+                ).digest()
+            if not matches:
+                logger.warning(
+                    "Conflicting APK retained in inbox: %s (%s version %s)",
+                    apk.name, package, version_code,
+                )
+                continue
+            apk.unlink()
         else:
             apk.replace(target)
 

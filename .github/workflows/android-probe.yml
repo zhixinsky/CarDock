@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - master
+      - codex/store-apk
     tags:
       - "probe-v*"
 
@@ -77,7 +78,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: cardock-probe-apk
-          path: out/*.apk
+          path: out/app-*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cardock-store-apk
+          path: out/store-*.apk
           if-no-files-found: error
 
       - name: Publish release

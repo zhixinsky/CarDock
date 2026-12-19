@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "CarDockProbe"
 include(":app")
+include(":store")
