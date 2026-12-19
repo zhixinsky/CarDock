@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import android.os.Build
 import android.provider.Settings
 import org.json.JSONObject
@@ -34,35 +35,44 @@ internal data class StoreRelease(
     val versionCount: Int,
 ) {
     companion object {
+        private val iconCache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
+            override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+        }
+
         fun catalog(server: URL): List<StoreRelease> {
-            val body = request(URL("$server/api/v1/catalog")) { connection ->
+            val body = request(URL("$server/api/v1/catalog"), fresh = true) { connection ->
                 JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
             }
             val apps = body.getJSONArray("apps")
             return List(apps.length()) { index ->
                 val item = apps.getJSONObject(index)
                 val iconPath = item.optString("icon_url")
-                val icon = if (iconPath.isBlank()) null else runCatching {
-                    request(URL(server, iconPath)) { connection ->
-                        val bytes = connection.inputStream.use { stream ->
-                            val output = java.io.ByteArrayOutputStream()
-                            val buffer = ByteArray(4096)
-                            while (true) {
-                                val count = stream.read(buffer)
-                                if (count == -1) break
-                                require(output.size() + count <= 1024 * 1024) { "图标文件过大" }
-                                output.write(buffer, 0, count)
-                            }
-                            output.toByteArray()
-                        }
-                        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-                        require(options.outWidth in 1..1024 && options.outHeight in 1..1024)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    }
-                }.getOrNull()
+                val icon = if (iconPath.isBlank()) null else loadIcon(URL(server, iconPath))
                 deserialize(server, item, item.getString("name"), item.optString("description"), icon)
             }
+        }
+
+        private fun loadIcon(url: URL): Bitmap? {
+            val cacheKey = url.toString()
+            return iconCache.get(cacheKey) ?: runCatching {
+                request(url) { connection ->
+                    val bytes = connection.inputStream.use { stream ->
+                        val output = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(4096)
+                        while (true) {
+                            val count = stream.read(buffer)
+                            if (count == -1) break
+                            require(output.size() + count <= 1024 * 1024) { "图标文件过大" }
+                            output.write(buffer, 0, count)
+                        }
+                        output.toByteArray()
+                    }
+                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                    require(options.outWidth in 1..1024 && options.outHeight in 1..1024)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+            }.getOrNull()?.also { iconCache.put(cacheKey, it) }
         }
 
         fun versions(app: StoreRelease): List<StoreRelease> {
@@ -86,8 +96,20 @@ internal data class StoreRelease(
     }
 }
 
+internal data class InstallOutcome(val packageName: String, val status: String, val message: String)
+
 internal object StoreInstaller {
+    const val LAST_INSTALL = "last_install"
     private val receipts = Executors.newSingleThreadExecutor()
+
+    fun installResults(context: Context) =
+        context.getSharedPreferences("install_results", Context.MODE_PRIVATE)
+
+    fun lastInstallResult(context: Context): InstallOutcome? {
+        val raw = installResults(context).getString(LAST_INSTALL, null) ?: return null
+        val outcome = JSONObject(raw)
+        return InstallOutcome(outcome.getString("package"), outcome.getString("status"), outcome.getString("message"))
+    }
 
     @Suppress("DEPRECATION")
     fun submit(
@@ -174,6 +196,7 @@ internal object StoreInstaller {
             .put("device_id", device).put("package", pkg).put("version_code", version)
             .put("status", status).put("message", message)
         val record = JSONObject().put("server", server).put("event", event)
+        installResults(context).edit().putString(LAST_INSTALL, event.toString()).apply()
         context.getSharedPreferences("receipts", Context.MODE_PRIVATE).edit()
             .putString("${System.currentTimeMillis()}-${UUID.randomUUID()}", record.toString()).commit()
     }
@@ -221,7 +244,12 @@ class InstallReceiver : BroadcastReceiver() {
     }
 }
 
-private fun <T> request(url: URL, body: JSONObject? = null, read: (HttpURLConnection) -> T): T {
+private fun <T> request(
+    url: URL,
+    body: JSONObject? = null,
+    fresh: Boolean = false,
+    read: (HttpURLConnection) -> T,
+): T {
     require(url.protocol == "https" && url.host.isNotBlank() && url.userInfo == null) {
         "服务器与下载地址必须使用 HTTPS"
     }
@@ -230,6 +258,10 @@ private fun <T> request(url: URL, body: JSONObject? = null, read: (HttpURLConnec
         connection.connectTimeout = 10000
         connection.readTimeout = 15000
         connection.instanceFollowRedirects = false
+        if (fresh) {
+            connection.useCaches = false
+            connection.setRequestProperty("Cache-Control", "no-cache")
+        }
         if (body != null) {
             connection.requestMethod = "POST"
             connection.doOutput = true
