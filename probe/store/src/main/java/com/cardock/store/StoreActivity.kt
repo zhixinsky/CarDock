@@ -5,6 +5,7 @@ import android.content.res.ColorStateList
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -31,6 +32,8 @@ class StoreActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Keep alpha in the window surface so Android can composite its wallpaper under the store.
+        window.setFormat(PixelFormat.TRANSLUCENT)
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(12), dp(24), dp(12))
