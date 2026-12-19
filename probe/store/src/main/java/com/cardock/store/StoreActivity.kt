@@ -15,11 +15,14 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
+import android.text.format.Formatter
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Space
 import android.widget.TextView
@@ -27,6 +30,8 @@ import java.net.URL
 
 class StoreActivity : Activity() {
     private lateinit var status: TextView
+    private lateinit var downloadProgress: ProgressBar
+    private lateinit var refreshButton: Button
     private lateinit var results: LinearLayout
     private var releases = emptyList<StoreRelease>()
     private var request = 0
@@ -49,11 +54,23 @@ class StoreActivity : Activity() {
         title.addView(label("CarDock 应用商店", 25, strong = true))
         status = label("正在加载应用…", 14, MUTED).apply {
             maxLines = 2
-            accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         title.addView(status)
+        downloadProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = ColorStateList.valueOf(ACCENT)
+            progressBackgroundTintList = ColorStateList.valueOf(CONTROL)
+            indeterminateTintList = ColorStateList.valueOf(ACCENT)
+            contentDescription = "下载进度"
+            visibility = View.GONE
+        }
+        title.addView(downloadProgress, LinearLayout.LayoutParams(-1, dp(12)).apply {
+            topMargin = dp(4)
+        })
         header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(action("刷新") { load() },
+        refreshButton = action("刷新") { load() }
+        header.addView(refreshButton,
             LinearLayout.LayoutParams(dp(80), dp(48)).apply { marginStart = dp(8) })
         column.addView(header)
         results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -157,7 +174,7 @@ class StoreActivity : Activity() {
         }
         card.addView(Space(this), LinearLayout.LayoutParams(1, dp(16), 1f))
         val footer = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val size = android.text.format.Formatter.formatShortFileSize(this, release.size)
+        val size = Formatter.formatShortFileSize(this, release.size)
         footer.addView(label(if (installed != null && needsInstall) "有可用更新" else size, 14, MUTED),
             LinearLayout.LayoutParams(0, -2, 1f))
         if (release.versionCount > 1) {
@@ -234,16 +251,43 @@ class StoreActivity : Activity() {
             return
         }
         pending = true
+        refreshButton.isEnabled = false
+        refreshButton.alpha = 0.54f
         refreshRows()
-        status.text = "正在下载并校验 ${displayName(release)}…"
+        val name = displayName(release)
+        val size = Formatter.formatShortFileSize(this, release.size)
+        status.text = "正在连接 · $name"
+        downloadProgress.isIndeterminate = true
+        downloadProgress.visibility = View.VISIBLE
         val context = applicationContext
         Thread {
-            val result = runCatching { StoreInstaller.submit(context, release) }
+            val result = runCatching {
+                StoreInstaller.submit(context, release, onProgress = { bytes, percent ->
+                    runOnUiThread {
+                        if (!isDestroyed && pending) {
+                            val downloaded = Formatter.formatShortFileSize(this, bytes)
+                            status.text = "$name · $percent% · $downloaded / $size"
+                            downloadProgress.isIndeterminate = false
+                            downloadProgress.progress = percent
+                        }
+                    }
+                }, onVerifying = {
+                    runOnUiThread {
+                        if (!isDestroyed && pending) {
+                            status.text = "正在校验 $name…"
+                            downloadProgress.isIndeterminate = true
+                        }
+                    }
+                })
+            }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 pending = false
+                downloadProgress.visibility = View.GONE
+                refreshButton.isEnabled = true
+                refreshButton.alpha = 1f
                 status.text = result.fold(
-                    onSuccess = { "已提交 ${displayName(release)}，请查看系统安装提示" },
+                    onSuccess = { "已提交 $name，请查看系统安装提示" },
                     onFailure = { "安装未提交：${it.message}" },
                 )
                 refreshRows()

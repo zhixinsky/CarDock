@@ -90,25 +90,38 @@ internal object StoreInstaller {
     private val receipts = Executors.newSingleThreadExecutor()
 
     @Suppress("DEPRECATION")
-    fun submit(context: Context, release: StoreRelease) {
+    fun submit(
+        context: Context,
+        release: StoreRelease,
+        onProgress: (bytes: Long, percent: Int) -> Unit,
+        onVerifying: () -> Unit,
+    ) {
         val file = File.createTempFile("car-dock-", ".apk", context.cacheDir)
         try {
+            require(release.size > 0) { "服务器未提供有效的安装包大小" }
             val digest = MessageDigest.getInstance("SHA-256")
             request(release.download) { connection ->
                 DigestInputStream(connection.inputStream, digest).use { source ->
                     file.outputStream().use { output ->
                         val buffer = ByteArray(65536)
                         var total = 0L
+                        var lastPercent = -1
                         while (true) {
                             val count = source.read(buffer)
                             if (count == -1) break
                             total += count
                             require(total <= release.size) { "安装包大小超出目录记录" }
                             output.write(buffer, 0, count)
+                            val percent = (total.toDouble() / release.size * 100).toInt()
+                            if (percent != lastPercent) {
+                                lastPercent = percent
+                                onProgress(total, percent)
+                            }
                         }
                     }
                 }
             }
+            onVerifying()
             val actualHash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
             require(file.length() > 0 && file.length() == release.size &&
                 actualHash.equals(release.sha256, ignoreCase = true)) { "安装包校验失败" }
