@@ -20,6 +20,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Space
 import android.widget.TextView
 import java.net.URL
 
@@ -140,7 +141,7 @@ class StoreActivity : Activity() {
                 })
             }
             if (group.size < columns) {
-                row.addView(android.view.Space(this), LinearLayout.LayoutParams(0, 1, 1f).apply {
+                row.addView(Space(this), LinearLayout.LayoutParams(0, 1, 1f).apply {
                     marginStart = dp(12)
                 })
             }
@@ -191,7 +192,7 @@ class StoreActivity : Activity() {
                 ellipsize = TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         }
-        card.addView(android.view.Space(this), LinearLayout.LayoutParams(1, dp(16), 1f))
+        card.addView(Space(this), LinearLayout.LayoutParams(1, dp(16), 1f))
         val footer = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val size = android.text.format.Formatter.formatShortFileSize(this, release.size)
         footer.addView(label(if (installed != null && needsInstall) "有可用更新" else size, 14, MUTED),
