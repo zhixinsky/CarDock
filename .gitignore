@@ -1,0 +1,11 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+*.apk
+
+server/data/
+__pycache__/
+*.pyc
+.env

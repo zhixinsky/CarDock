@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CarDock 探测</string>
+    <string name="default_server_url">https://cardock.example.com</string>
+    <string name="label_server">服务器地址</string>
+    <string name="label_device">设备 ID</string>
+    <string name="label_report">探测结果</string>
+    <string name="btn_collect">重新探测</string>
+    <string name="btn_report">上报</string>
+    <string name="btn_test_install">安装通道自测（选一个 APK）</string>
+    <string name="status_reporting">上报中…</string>
+    <string name="status_preparing">准备自测安装…</string>
+    <string name="report_result">上报结果</string>
+    <string name="no_file_picker">没有可用的文件选择器</string>
+</resources>
