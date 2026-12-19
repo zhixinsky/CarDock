@@ -63,7 +63,8 @@ class StoreActivity : Activity() {
         window.setFormat(PixelFormat.TRANSLUCENT)
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(12), dp(24), dp(12))
+            val gutter = sideGutterPx()
+            setPadding(gutter, dp(12), gutter, dp(12))
         }
         val title = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -130,10 +131,21 @@ class StoreActivity : Activity() {
         }.start()
     }
 
+    private fun sideGutterPx(): Int = maxOf(
+        dp(36),
+        (resources.displayMetrics.widthPixels * SIDE_GUTTER_RATIO).toInt(),
+    )
+
+    private fun gridColumns(): Int {
+        val gutterDp = (sideGutterPx() / resources.displayMetrics.density).toInt()
+        val availableDp = resources.configuration.screenWidthDp - gutterDp * 2
+        return (availableDp / MIN_CARD_WIDTH_DP).coerceIn(1, MAX_COLUMNS)
+    }
+
     private fun refreshRows() {
         downloadButton = null
         results.removeAllViews()
-        val columns = if (resources.configuration.screenWidthDp >= 640) 2 else 1
+        val columns = gridColumns()
         for (group in releases.chunked(columns)) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -359,6 +371,9 @@ class StoreActivity : Activity() {
 
     private companion object {
         const val REFRESH_INTERVAL_MS = 30_000L
+        const val MIN_CARD_WIDTH_DP = 280
+        const val MAX_COLUMNS = 4
+        const val SIDE_GUTTER_RATIO = 0.04f
         val SERVER_URL = URL("https://cardock.dokor.cn")
         val PANEL = Color.argb(218, 15, 28, 38)
         val CONTROL = Color.argb(165, 49, 70, 80)
