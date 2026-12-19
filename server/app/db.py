@@ -3,9 +3,10 @@ import hashlib
 import sqlite3
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Optional
 
-from . import config
+from . import apkmeta, config
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
@@ -311,47 +312,99 @@ def list_events(device_id: Optional[str] = None, limit: int = 100) -> list[dict[
         return [dict(row) for row in rows]
 
 
+def _release_exists(package: str, version_code: int, channel: str) -> bool:
+    with connect() as conn:
+        return conn.execute(
+            "SELECT 1 FROM releases WHERE package = ? AND version_code = ? AND channel = ?",
+            (package, version_code, channel),
+        ).fetchone() is not None
+
+
+def _register_release(
+    package: str,
+    version_code: int,
+    apk_path: Path,
+    meta: dict[str, Any],
+    channel: str,
+) -> bool:
+    if _release_exists(package, version_code, channel):
+        return False
+
+    digest = hashlib.sha256()
+    with apk_path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+
+    version_name = meta.get("version_name")
+    if not isinstance(version_name, str) or not version_name:
+        version_name = str(version_code)
+    min_sdk = meta.get("min_sdk")
+    if not isinstance(min_sdk, int):
+        min_sdk = 21
+
+    upsert_app(package)
+    insert_release(
+        package=package,
+        version_code=version_code,
+        version_name=version_name,
+        channel=channel,
+        apk_path=f"{package}/{apk_path.name}",
+        size=apk_path.stat().st_size,
+        sha256=digest.hexdigest(),
+        min_sdk=min_sdk,
+        changelog="",
+        rollout=100,
+    )
+    return True
+
+
 def scan_apk_dir(channel: Optional[str] = None) -> int:
-    """扫描 apks/<package>/<versionCode>.apk，把还没登记的文件补进数据库。"""
+    """登记 apks 目录下的 APK。
+
+    - apks/inbox/*.apk：解析包名与 versionCode，自动移动到 apks/<包名>/<versionCode>.apk
+    - apks/<包名>/<versionCode>.apk：按路径登记
+    """
     channel = channel or config.DEFAULT_CHANNEL
     added = 0
 
+    inbox = config.APK_DIR / "inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+
+    for apk in sorted(inbox.glob("*.apk")):
+        meta = apkmeta.read_apk_meta(apk)
+        package = meta.get("package")
+        version_code = meta.get("version_code")
+        if not isinstance(package, str) or not package or not isinstance(version_code, int):
+            continue
+
+        target_dir = config.APK_DIR / package
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{version_code}.apk"
+
+        if target.exists():
+            if target.stat().st_size == apk.stat().st_size:
+                apk.unlink()
+            else:
+                apk.replace(target)
+        else:
+            apk.replace(target)
+
+        if _register_release(package, version_code, target, meta, channel):
+            added += 1
+
     for package_dir in sorted(config.APK_DIR.iterdir()):
-        if not package_dir.is_dir():
+        if not package_dir.is_dir() or package_dir.name == "inbox":
             continue
         package = package_dir.name
+
         for apk in sorted(package_dir.glob("*.apk")):
             try:
                 version_code = int(apk.stem)
             except ValueError:
                 continue
-
-            with connect() as conn:
-                exists = conn.execute(
-                    "SELECT 1 FROM releases WHERE package = ? AND version_code = ? AND channel = ?",
-                    (package, version_code, channel),
-                ).fetchone()
-            if exists:
+            if _release_exists(package, version_code, channel):
                 continue
-
-            digest = hashlib.sha256()
-            with apk.open("rb") as handle:
-                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                    digest.update(chunk)
-
-            upsert_app(package)
-            insert_release(
-                package=package,
-                version_code=version_code,
-                version_name=str(version_code),
-                channel=channel,
-                apk_path=f"{package}/{apk.name}",
-                size=apk.stat().st_size,
-                sha256=digest.hexdigest(),
-                min_sdk=21,
-                changelog="",
-                rollout=100,
-            )
-            added += 1
+            if _register_release(package, version_code, apk, apkmeta.read_apk_meta(apk), channel):
+                added += 1
 
     return added
