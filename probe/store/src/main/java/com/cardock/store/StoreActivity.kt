@@ -163,7 +163,6 @@ class StoreActivity : Activity() {
         val downloading = downloadingPackage == release.packageName
         val awaitingConfirmation = outcome?.status == "pending"
         val installing = submittedPackage == release.packageName
-        val canStartInstall = !pending && submittedPackage == null && latestOutcome?.status != "pending"
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(14))
@@ -208,7 +207,7 @@ class StoreActivity : Activity() {
             LinearLayout.LayoutParams(0, -2, 1f))
         if (release.versionCount > 1) {
             footer.addView(action("版本") { showVersions(release) }.apply {
-                isEnabled = canStartInstall
+                isEnabled = !pending && !awaitingConfirmation && !installing
             }, LinearLayout.LayoutParams(dp(64), dp(48)).apply { marginEnd = dp(8) })
         }
         val actionText = when {
@@ -226,7 +225,7 @@ class StoreActivity : Activity() {
             if (needsInstall) install(release) else launch?.let { startActivity(it) }
         }.apply {
             isEnabled = !downloading && !awaitingConfirmation && !installing &&
-                (if (needsInstall) compatible && canStartInstall else launch != null)
+                (if (needsInstall) compatible && !pending else launch != null)
             alpha = if (isEnabled || downloading || awaitingConfirmation || installing) 1f else 0.54f
             contentDescription = "$actionText $name"
         }
@@ -279,7 +278,7 @@ class StoreActivity : Activity() {
         runCatching { packageManager.getPackageInfo(packageName, 0).version() }.getOrNull()
 
     private fun install(release: StoreRelease) {
-        if (pending || submittedPackage != null || StoreInstaller.lastInstallResult(this)?.status == "pending") return
+        if (pending) return
         if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
             Toast.makeText(this, "允许 CarDock 安装未知应用后，再点一次安装", Toast.LENGTH_LONG).show()
             runCatching {
