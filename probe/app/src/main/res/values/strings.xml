@@ -8,6 +8,15 @@
     <string name="btn_collect">重新探测</string>
     <string name="btn_report">上报</string>
     <string name="btn_test_install">安装通道自测（选一个 APK）</string>
+    <string name="btn_install_store">从服务器安装商店包</string>
+    <string name="store_found">发现商店包</string>
+    <string name="store_found_message">服务器上有商店版本 %1$s，现在下载并安装？</string>
+    <string name="install_now">安装</string>
+    <string name="later">稍后</string>
+    <string name="no_store_package">服务器还没有商店包，先在后台上传一个</string>
+    <string name="status_downloading">下载中…</string>
+    <string name="downloaded">已下载 %1$d KB，开始安装</string>
+    <string name="checksum_failed">校验失败，安装包可能不完整或被篡改</string>
     <string name="status_reporting">上报中…</string>
     <string name="status_preparing">准备自测安装…</string>
     <string name="report_result">上报结果</string>

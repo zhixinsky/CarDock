@@ -2,9 +2,11 @@ package com.cardock.probe
 
 import android.content.Context
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
  * 极简 HTTP 客户端：只依赖 HttpURLConnection，不引入第三方库。
@@ -52,5 +54,52 @@ object ReportClient {
         Thread {
             runCatching { postJson(url, body) }
         }.start()
+    }
+
+    fun download(url: String, dest: File): Long {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = 15000
+            connection.readTimeout = 60000
+            connection.instanceFollowRedirects = true
+            connection.setRequestProperty("User-Agent", "CarDockProbe")
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                throw IOException("HTTP $code")
+            }
+
+            var total = 0L
+            connection.inputStream.use { input ->
+                dest.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        total += read
+                    }
+                }
+            }
+            if (total <= 0L) {
+                dest.delete()
+                throw IOException("下载内容为空")
+            }
+            return total
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 }
