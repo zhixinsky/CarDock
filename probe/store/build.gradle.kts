@@ -13,8 +13,8 @@ android {
         applicationId = "com.cardock.store"
         minSdk = 21
         targetSdk = 34
-        versionCode = (System.getenv("CARDOCK_STORE_VERSION_CODE") ?: "2").toInt()
-        versionName = System.getenv("CARDOCK_STORE_VERSION_NAME") ?: "0.2.0"
+        versionCode = (System.getenv("CARDOCK_STORE_VERSION_CODE") ?: "3").toInt()
+        versionName = System.getenv("CARDOCK_STORE_VERSION_NAME") ?: "0.2.1"
     }
 
     signingConfigs {

@@ -291,7 +291,7 @@ class StoreActivity : Activity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     private companion object {
-        val PANEL = Color.argb(225, 15, 28, 38)
+        val PANEL = Color.argb(158, 15, 28, 38)
         val CONTROL = Color.argb(165, 49, 70, 80)
         val OUTLINE = Color.argb(70, 186, 221, 227)
         val TEXT = Color.rgb(240, 250, 248)
