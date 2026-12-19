@@ -1,7 +1,6 @@
 package com.cardock.store
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.res.ColorStateList
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -16,7 +15,6 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
 import android.widget.Button
-import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -25,7 +23,6 @@ import android.widget.TextView
 import java.net.URL
 
 class StoreActivity : Activity() {
-    private var serverAddress = ""
     private lateinit var status: TextView
     private lateinit var results: LinearLayout
     private var releases = emptyList<StoreRelease>()
@@ -34,7 +31,6 @@ class StoreActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        serverAddress = getPreferences(MODE_PRIVATE).getString("server", "").orEmpty()
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(12), dp(24), dp(12))
@@ -46,17 +42,14 @@ class StoreActivity : Activity() {
         }
         val title = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         title.addView(label("CarDock 应用商店", 25, strong = true))
-        status = label("连接服务器以查看应用", 14, MUTED).apply {
+        status = label("正在加载应用…", 14, MUTED).apply {
             maxLines = 2
             accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         title.addView(status)
         header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(action("刷新") {
-            if (serverAddress.isBlank()) configureServer() else load(serverAddress)
-        }, LinearLayout.LayoutParams(dp(72), dp(48)).apply { marginStart = dp(8) })
-        header.addView(action("服务器") { configureServer() },
-            LinearLayout.LayoutParams(dp(88), dp(48)).apply { marginStart = dp(8) })
+        header.addView(action("刷新") { load() },
+            LinearLayout.LayoutParams(dp(80), dp(48)).apply { marginStart = dp(8) })
         column.addView(header)
         results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(ScrollView(this).apply {
@@ -65,35 +58,7 @@ class StoreActivity : Activity() {
             addView(results)
         }, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(column)
-        if (serverAddress.isNotBlank()) load(serverAddress)
-    }
-
-    private fun configureServer() {
-        val input = EditText(this).apply {
-            hint = "https://"
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or
-                android.text.InputType.TYPE_TEXT_VARIATION_URI
-            setSingleLine()
-            setText(serverAddress)
-            setSelection(text.length)
-        }
-        val addressField = LinearLayout(this).apply {
-            setPadding(dp(24), dp(8), dp(24), 0)
-            addView(input, LinearLayout.LayoutParams(-1, -2))
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("服务器地址")
-            .setView(addressField)
-            .setNegativeButton("取消", null)
-            .setPositiveButton("连接", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                if (load(input.text.toString())) dialog.dismiss()
-                else input.error = "请输入有效的 HTTPS 地址"
-            }
-        }
-        dialog.show()
+        load()
     }
 
     override fun onResume() {
@@ -102,21 +67,13 @@ class StoreActivity : Activity() {
         refreshRows()
     }
 
-    private fun load(address: String): Boolean {
-        val raw = address.trim().trimEnd('/')
-        val url = runCatching { URL(raw) }.getOrNull()
-        if (url == null || url.protocol != "https" || url.host.isBlank() ||
-            url.userInfo != null || url.query != null || url.ref != null) {
-            return false
-        }
-        serverAddress = raw
-        getPreferences(MODE_PRIVATE).edit().putString("server", raw).apply()
+    private fun load() {
         val currentRequest = ++request
         releases = emptyList()
         refreshRows()
         status.text = "正在加载应用…"
         Thread {
-            val result = runCatching { StoreRelease.catalog(url) }
+            val result = runCatching { StoreRelease.catalog(SERVER_URL) }
             runOnUiThread {
                 if (isDestroyed || currentRequest != request) return@runOnUiThread
                 releases = result.getOrDefault(emptyList())
@@ -127,7 +84,6 @@ class StoreActivity : Activity() {
                 refreshRows()
             }
         }.start()
-        return true
     }
 
     private fun refreshRows() {
@@ -291,7 +247,8 @@ class StoreActivity : Activity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     private companion object {
-        val PANEL = Color.argb(158, 15, 28, 38)
+        val SERVER_URL = URL("https://cardock.dokor.cn")
+        val PANEL = Color.argb(218, 15, 28, 38)
         val CONTROL = Color.argb(165, 49, 70, 80)
         val OUTLINE = Color.argb(70, 186, 221, 227)
         val TEXT = Color.rgb(240, 250, 248)
