@@ -19,6 +19,7 @@ mimetypes.add_type("application/vnd.android.package-archive", ".apk")
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init_db()
+    db.scan_apk_dir()
     yield
 
 
@@ -179,6 +180,11 @@ def admin_create_app(
         raise HTTPException(status_code=400, detail="invalid package name")
     db.upsert_app(package, name, description)
     return {"ok": True}
+
+
+@app.post("/admin/scan")
+def admin_scan(_: None = Depends(require_admin)) -> dict[str, Any]:
+    return {"ok": True, "added": db.scan_apk_dir()}
 
 
 @app.get("/admin/releases")

@@ -1,4 +1,5 @@
 import json
+import hashlib
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -308,3 +309,49 @@ def list_events(device_id: Optional[str] = None, limit: int = 100) -> list[dict[
                 (limit,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+
+def scan_apk_dir(channel: Optional[str] = None) -> int:
+    """扫描 apks/<package>/<versionCode>.apk，把还没登记的文件补进数据库。"""
+    channel = channel or config.DEFAULT_CHANNEL
+    added = 0
+
+    for package_dir in sorted(config.APK_DIR.iterdir()):
+        if not package_dir.is_dir():
+            continue
+        package = package_dir.name
+        for apk in sorted(package_dir.glob("*.apk")):
+            try:
+                version_code = int(apk.stem)
+            except ValueError:
+                continue
+
+            with connect() as conn:
+                exists = conn.execute(
+                    "SELECT 1 FROM releases WHERE package = ? AND version_code = ? AND channel = ?",
+                    (package, version_code, channel),
+                ).fetchone()
+            if exists:
+                continue
+
+            digest = hashlib.sha256()
+            with apk.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+
+            upsert_app(package)
+            insert_release(
+                package=package,
+                version_code=version_code,
+                version_name=str(version_code),
+                channel=channel,
+                apk_path=f"{package}/{apk.name}",
+                size=apk.stat().st_size,
+                sha256=digest.hexdigest(),
+                min_sdk=21,
+                changelog="",
+                rollout=100,
+            )
+            added += 1
+
+    return added
