@@ -1,8 +1,10 @@
+import asyncio
 import hashlib
+import logging
 import mimetypes
 import re
 import zipfile
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
@@ -13,17 +15,35 @@ from . import config, db
 
 PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
 
+logger = logging.getLogger(__name__)
+
 mimetypes.add_type("application/vnd.android.package-archive", ".apk")
+
+
+async def scan_inbox() -> None:
+    while True:
+        await asyncio.sleep(20)
+        try:
+            await asyncio.to_thread(db.scan_apk_dir)
+        except Exception:
+            logger.exception("APK inbox scan failed")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init_db()
-    db.scan_apk_dir()
-    yield
+    await asyncio.to_thread(db.scan_apk_dir)
+    scanner = asyncio.create_task(scan_inbox())
+    try:
+        yield
+    finally:
+        scanner.cancel()
+        with suppress(asyncio.CancelledError):
+            await scanner
 
 
 app = FastAPI(title="CarDock Store API", version="0.1.0", lifespan=lifespan)
+app.mount("/icons", StaticFiles(directory=str(config.ICON_DIR)), name="icons")
 app.mount("/apks", StaticFiles(directory=str(config.APK_DIR)), name="apks")
 
 
@@ -126,7 +146,8 @@ def get_catalog(channel: str = Query(default=config.DEFAULT_CHANNEL)) -> dict[st
                 "package": row["package"],
                 "name": row["name"],
                 "description": row["description"],
-                "icon_url": row["icon_url"],
+                "icon_url": row["icon_url"] or (f'/icons/{row["icon"]}' if row["icon"] else ""),
+                "version_count": row["version_count"],
                 "version_code": row["version_code"],
                 "version_name": row["version_name"],
                 "size": row["size"],
@@ -145,6 +166,14 @@ def get_latest(package: str, channel: str = Query(default=config.DEFAULT_CHANNEL
     if not release:
         raise HTTPException(status_code=404, detail="no release for this package")
     return release_payload(release) or {}
+
+
+@app.get("/api/v1/apps/{package}/versions")
+def get_versions(package: str, channel: str = Query(default=config.DEFAULT_CHANNEL)) -> dict[str, Any]:
+    return {"versions": [
+        release_payload(release) for release in db.list_releases(package)
+        if release["channel"] == channel
+    ]}
 
 
 @app.get("/admin/devices")

@@ -5,6 +5,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.provider.Settings
 import org.json.JSONObject
@@ -28,6 +30,8 @@ internal data class StoreRelease(
     val size: Long,
     val sha256: String,
     val download: URL,
+    val icon: Bitmap?,
+    val versionCount: Int,
 ) {
     companion object {
         fun catalog(server: URL): List<StoreRelease> {
@@ -37,15 +41,48 @@ internal data class StoreRelease(
             val apps = body.getJSONArray("apps")
             return List(apps.length()) { index ->
                 val item = apps.getJSONObject(index)
-                StoreRelease(
-                    server, item.getString("package"), item.getString("name"),
-                    item.optString("description"), item.getLong("version_code"),
-                    item.getString("version_name"), item.getInt("min_sdk"),
-                    item.getLong("size"), item.getString("sha256"),
-                    URL(server, item.getString("download_url")),
-                )
+                val iconPath = item.optString("icon_url")
+                val icon = if (iconPath.isBlank()) null else runCatching {
+                    request(URL(server, iconPath)) { connection ->
+                        val bytes = connection.inputStream.use { stream ->
+                            val output = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(4096)
+                            while (true) {
+                                val count = stream.read(buffer)
+                                if (count == -1) break
+                                require(output.size() + count <= 1024 * 1024) { "图标文件过大" }
+                                output.write(buffer, 0, count)
+                            }
+                            output.toByteArray()
+                        }
+                        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                        require(options.outWidth in 1..1024 && options.outHeight in 1..1024)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }
+                }.getOrNull()
+                deserialize(server, item, item.getString("name"), item.optString("description"), icon)
             }
         }
+
+        fun versions(app: StoreRelease): List<StoreRelease> {
+            val url = URL(app.server.toString() + "/api/v1/apps/" + app.packageName + "/versions")
+            return request(url) { connection ->
+                val body = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                val versions = body.getJSONArray("versions")
+                List(versions.length()) { index ->
+                    deserialize(app.server, versions.getJSONObject(index), app.name, app.description, app.icon)
+                }
+            }
+        }
+
+        private fun deserialize(server: URL, item: JSONObject, name: String, description: String, icon: Bitmap?) =
+            StoreRelease(
+                server, item.getString("package"), name, description, item.getLong("version_code"),
+                item.getString("version_name"), item.getInt("min_sdk"), item.getLong("size"),
+                item.getString("sha256"), URL(server, item.getString("download_url")), icon,
+                item.optInt("version_count", 1),
+            )
     }
 }
 

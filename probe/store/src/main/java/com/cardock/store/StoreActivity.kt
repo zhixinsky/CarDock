@@ -1,6 +1,7 @@
 package com.cardock.store
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.res.ColorStateList
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -121,9 +122,9 @@ class StoreActivity : Activity() {
         }
         val heading = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val icon = runCatching { packageManager.getApplicationIcon(release.packageName) }.getOrNull()
-        val tile = if (icon != null) {
+        val tile = if (release.icon != null || icon != null) {
             ImageView(this).apply {
-                setImageDrawable(icon)
+                if (release.icon != null) setImageBitmap(release.icon) else setImageDrawable(icon)
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setPadding(dp(8), dp(8), dp(8), dp(8))
             }
@@ -156,6 +157,11 @@ class StoreActivity : Activity() {
         val size = android.text.format.Formatter.formatShortFileSize(this, release.size)
         footer.addView(label(if (installed != null && needsInstall) "有可用更新" else size, 14, MUTED),
             LinearLayout.LayoutParams(0, -2, 1f))
+        if (release.versionCount > 1) {
+            footer.addView(action("版本") { showVersions(release) }.apply {
+                isEnabled = !pending
+            }, LinearLayout.LayoutParams(dp(64), dp(48)).apply { marginEnd = dp(8) })
+        }
         val actionText = when {
             needsInstall && !compatible -> "不兼容"
             installed == null -> "安装"
@@ -179,11 +185,37 @@ class StoreActivity : Activity() {
         val installedLabel = runCatching {
             packageManager.getApplicationInfo(release.packageName, 0).loadLabel(packageManager).toString()
         }.getOrNull()
-        return installedLabel ?: when (release.packageName) {
-            "com.bkbk.wallpaper.custom", "com.bkbk.wallpaper" -> "壁纸"
-            "com.luna.music.car" -> "音乐"
-            else -> release.packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
-        }
+        return installedLabel ?: release.packageName
+    }
+
+    private fun showVersions(app: StoreRelease) {
+        status.text = "正在加载版本…"
+        Thread {
+            val result = runCatching { StoreRelease.versions(app) }
+            runOnUiThread {
+                if (isDestroyed || isFinishing || pending) return@runOnUiThread
+                val versions = result.getOrElse {
+                    status.text = "版本加载失败：${it.message}"
+                    return@runOnUiThread
+                }
+                status.text = "${releases.size} 款应用"
+                val items = versions.map { "${it.versionName}  ·  ${it.version}" }.toTypedArray()
+                AlertDialog.Builder(this)
+                    .setTitle(displayName(app))
+                    .setItems(items) { _, index ->
+                        val chosen = versions[index]
+                        val installed = installedVersion(chosen.packageName)
+                        when {
+                            Build.VERSION.SDK_INT < chosen.minSdk -> status.text = "此版本不兼容当前设备"
+                            installed == chosen.version -> status.text = "此版本已安装"
+                            installed != null && installed > chosen.version -> status.text = "设备已安装更高版本"
+                            else -> install(chosen)
+                        }
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+        }.start()
     }
 
     @Suppress("DEPRECATION")

@@ -5,11 +5,13 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock
 from typing import Any, Optional
 
-from . import apkmeta, config
+from . import apkdetails, apkmeta, config
 
 logger = logging.getLogger(__name__)
+scan_lock = Lock()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
@@ -54,6 +56,12 @@ CREATE TABLE IF NOT EXISTS releases (
     rollout       INTEGER NOT NULL DEFAULT 100,
     created_at    TEXT NOT NULL,
     UNIQUE (package, version_code, channel)
+);
+
+CREATE TABLE IF NOT EXISTS apk_details (
+    sha256 TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    icon TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -168,10 +176,10 @@ def upsert_app(package: str, name: Optional[str] = None, description: str = "") 
             INSERT INTO apps (package, name, description, created_at)
             VALUES (?, ?, ?, ?)
             ON CONFLICT(package) DO UPDATE SET
-                name=CASE WHEN excluded.name <> '' THEN excluded.name ELSE apps.name END,
+                name=COALESCE(?, apps.name),
                 description=CASE WHEN excluded.description <> '' THEN excluded.description ELSE apps.description END
             """,
-            (package, name or package, description, now()),
+            (package, name or package, description, now(), name or None),
         )
 
 
@@ -244,7 +252,10 @@ def catalog(channel: str) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
             """
-            SELECT a.package, a.name, a.description, a.icon_url,
+            SELECT a.package, a.description, a.icon_url, d.icon,
+                   CASE WHEN a.name = a.package THEN COALESCE(NULLIF(d.label, ''), a.name)
+                        ELSE a.name END AS name,
+                   (SELECT COUNT(*) FROM releases WHERE package = a.package AND channel = r.channel) AS version_count,
                    r.version_code, r.version_name, r.size, r.sha256,
                    r.apk_path, r.changelog, r.min_sdk, r.rollout
             FROM apps a
@@ -253,7 +264,8 @@ def catalog(channel: str) -> list[dict[str, Any]]:
                 WHERE package = a.package AND channel = ?
                 ORDER BY version_code DESC LIMIT 1
             )
-            ORDER BY a.name
+            LEFT JOIN apk_details d ON d.sha256 = r.sha256
+            ORDER BY name
             """,
             (channel,),
         ).fetchall()
@@ -362,6 +374,35 @@ def _register_release(
 
 
 def scan_apk_dir(channel: Optional[str] = None) -> int:
+    with scan_lock:
+        added = _scan_apk_dir(channel)
+        _refresh_apk_details()
+        return added
+
+
+def _refresh_apk_details() -> None:
+    if not apkdetails.available():
+        return
+    with connect() as conn:
+        releases = conn.execute("""
+            SELECT DISTINCT r.sha256, r.apk_path FROM releases r
+            LEFT JOIN apk_details d ON d.sha256 = r.sha256
+            WHERE d.sha256 IS NULL
+        """).fetchall()
+    for release in releases:
+        sha256 = release["sha256"]
+        apk = config.APK_DIR / release["apk_path"]
+        if not apk.is_file():
+            continue
+        label, icon = apkdetails.read(apk, sha256)
+        with connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO apk_details (sha256, label, icon) VALUES (?, ?, ?)",
+                (sha256, label, icon),
+            )
+
+
+def _scan_apk_dir(channel: Optional[str] = None) -> int:
     """登记 apks 目录下的 APK。
 
     - apks/inbox/*.apk：解析包名与 versionCode，自动移动到 apks/<包名>/<versionCode>.apk
