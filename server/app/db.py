@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS releases (
 CREATE TABLE IF NOT EXISTS apk_details (
     sha256 TEXT PRIMARY KEY,
     label TEXT NOT NULL,
-    icon TEXT NOT NULL
+    icon TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -108,6 +109,9 @@ def init_db() -> None:
     config.APK_DIR.mkdir(parents=True, exist_ok=True)
     with connect() as conn:
         conn.executescript(SCHEMA)
+        columns = {column["name"] for column in conn.execute("PRAGMA table_info(apk_details)")}
+        if "revision" not in columns:
+            conn.execute("ALTER TABLE apk_details ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
 
 
 def upsert_device(payload: dict[str, Any], channel: str, capabilities: dict[str, Any]) -> None:
@@ -235,48 +239,63 @@ def insert_release(
         return int(row["id"]) if row else 0
 
 
+def _apk_file_exists(apk_path: str) -> bool:
+    try:
+        path = (config.APK_DIR / apk_path).resolve()
+        return path.is_relative_to(config.APK_DIR.resolve()) and path.is_file()
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def latest_release(package: str, channel: str) -> Optional[dict[str, Any]]:
-    with connect() as conn:
-        row = conn.execute(
-            """
-            SELECT * FROM releases
-            WHERE package = ? AND channel = ?
-            ORDER BY version_code DESC LIMIT 1
-            """,
-            (package, channel),
-        ).fetchone()
-        return dict(row) if row else None
+    return next(iter(published_releases(package, channel)), None)
 
 
-def catalog(channel: str) -> list[dict[str, Any]]:
+def catalog(channel: str, *, downloadable_only: bool = True) -> list[dict[str, Any]]:
     with connect() as conn:
+        conn.create_function("apk_file_exists", 1, _apk_file_exists)
         rows = conn.execute(
             """
+            WITH channel_releases AS MATERIALIZED (
+                SELECT * FROM releases
+                WHERE channel = ? AND (? = 0 OR apk_file_exists(apk_path))
+            ),
+            ranked_releases AS (
+                SELECT *,
+                       ROW_NUMBER() OVER (PARTITION BY package ORDER BY version_code DESC) AS position,
+                       COUNT(*) OVER (PARTITION BY package) AS version_count
+                FROM channel_releases
+            )
             SELECT a.package, a.description, a.icon_url, d.icon,
                    CASE WHEN a.name = a.package THEN COALESCE(NULLIF(d.label, ''), a.name)
                         ELSE a.name END AS name,
-                   (SELECT COUNT(*) FROM releases WHERE package = a.package AND channel = r.channel) AS version_count,
+                   COALESCE(r.version_count, 0) AS version_count,
                    r.version_code, r.version_name, r.size, r.sha256,
                    r.apk_path, r.changelog, r.min_sdk, r.rollout
             FROM apps a
-            LEFT JOIN releases r ON r.id = (
-                SELECT id FROM releases
-                WHERE package = a.package AND channel = ?
-                ORDER BY version_code DESC LIMIT 1
-            )
+            LEFT JOIN ranked_releases r ON r.package = a.package AND r.position = 1
             LEFT JOIN apk_details d ON d.sha256 = r.sha256
+            WHERE ? = 0 OR r.id IS NOT NULL
             ORDER BY name
             """,
-            (channel,),
+            (channel, downloadable_only, downloadable_only),
         ).fetchall()
         return [dict(row) for row in rows]
 
 
-def list_releases(package: str) -> list[dict[str, Any]]:
+def published_releases(package: str, channel: str) -> list[dict[str, Any]]:
+    return [row for row in list_releases(package, channel=channel) if _apk_file_exists(row["apk_path"])]
+
+
+def list_releases(package: str, *, channel: Optional[str] = None) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM releases WHERE package = ? ORDER BY version_code DESC",
-            (package,),
+            """
+            SELECT * FROM releases
+            WHERE package = ? AND (? IS NULL OR channel = ?)
+            ORDER BY version_code DESC
+            """,
+            (package, channel, channel),
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -327,12 +346,12 @@ def list_events(device_id: Optional[str] = None, limit: int = 100) -> list[dict[
         return [dict(row) for row in rows]
 
 
-def _release_exists(package: str, version_code: int, channel: str) -> bool:
+def _release_row(package: str, version_code: int, channel: str):
     with connect() as conn:
         return conn.execute(
-            "SELECT 1 FROM releases WHERE package = ? AND version_code = ? AND channel = ?",
+            "SELECT apk_path, size FROM releases WHERE package = ? AND version_code = ? AND channel = ?",
             (package, version_code, channel),
-        ).fetchone() is not None
+        ).fetchone()
 
 
 def _register_release(
@@ -342,8 +361,12 @@ def _register_release(
     meta: dict[str, Any],
     channel: str,
 ) -> bool:
-    if _release_exists(package, version_code, channel):
-        return False
+    # 同一版本号的文件被替换后，必须刷新 size 与 sha256，否则车机会拿旧校验值拒绝新包。
+    apk_path_text = f"{package}/{apk_path.name}"
+    existing = _release_row(package, version_code, channel)
+    if existing is not None:
+        if existing["size"] == apk_path.stat().st_size and existing["apk_path"] == apk_path_text:
+            return False
 
     digest = hashlib.sha256()
     with apk_path.open("rb") as handle:
@@ -363,7 +386,7 @@ def _register_release(
         version_code=version_code,
         version_name=version_name,
         channel=channel,
-        apk_path=f"{package}/{apk_path.name}",
+        apk_path=apk_path_text,
         size=apk_path.stat().st_size,
         sha256=digest.hexdigest(),
         min_sdk=min_sdk,
@@ -387,8 +410,8 @@ def _refresh_apk_details() -> None:
         releases = conn.execute("""
             SELECT DISTINCT r.sha256, r.apk_path FROM releases r
             LEFT JOIN apk_details d ON d.sha256 = r.sha256
-            WHERE d.sha256 IS NULL
-        """).fetchall()
+            WHERE d.sha256 IS NULL OR (d.icon = '' AND d.revision < ?)
+        """, (apkdetails.EXTRACTOR_REVISION,)).fetchall()
     for release in releases:
         sha256 = release["sha256"]
         apk = config.APK_DIR / release["apk_path"]
@@ -397,8 +420,14 @@ def _refresh_apk_details() -> None:
         label, icon = apkdetails.read(apk, sha256)
         with connect() as conn:
             conn.execute(
-                "INSERT OR IGNORE INTO apk_details (sha256, label, icon) VALUES (?, ?, ?)",
-                (sha256, label, icon),
+                """
+                INSERT INTO apk_details (sha256, label, icon, revision) VALUES (?, ?, ?, ?)
+                ON CONFLICT(sha256) DO UPDATE SET
+                    label = COALESCE(NULLIF(excluded.label, ''), apk_details.label),
+                    icon = COALESCE(NULLIF(excluded.icon, ''), apk_details.icon),
+                    revision = excluded.revision
+                """,
+                (sha256, label, icon, apkdetails.EXTRACTOR_REVISION),
             )
 
 
@@ -452,8 +481,6 @@ def _scan_apk_dir(channel: Optional[str] = None) -> int:
             try:
                 version_code = int(apk.stem)
             except ValueError:
-                continue
-            if _release_exists(package, version_code, channel):
                 continue
             if _register_release(package, version_code, apk, apkmeta.read_apk_meta(apk), channel):
                 added += 1
