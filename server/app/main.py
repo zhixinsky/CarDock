@@ -139,8 +139,6 @@ def report_event(event: InstallEvent) -> dict[str, bool]:
 def get_catalog(channel: str = Query(default=config.DEFAULT_CHANNEL)) -> dict[str, Any]:
     apps = []
     for row in db.catalog(channel):
-        if not row.get("version_code"):
-            continue
         apps.append(
             {
                 "package": row["package"],
@@ -171,8 +169,7 @@ def get_latest(package: str, channel: str = Query(default=config.DEFAULT_CHANNEL
 @app.get("/api/v1/apps/{package}/versions")
 def get_versions(package: str, channel: str = Query(default=config.DEFAULT_CHANNEL)) -> dict[str, Any]:
     return {"versions": [
-        release_payload(release) for release in db.list_releases(package)
-        if release["channel"] == channel
+        release_payload(release) for release in db.published_releases(package, channel)
     ]}
 
 
@@ -195,7 +192,7 @@ def admin_events(
 
 @app.get("/admin/apps")
 def admin_apps(_: None = Depends(require_admin)) -> dict[str, Any]:
-    return {"apps": db.catalog(config.DEFAULT_CHANNEL)}
+    return {"apps": db.catalog(config.DEFAULT_CHANNEL, downloadable_only=False)}
 
 
 @app.post("/admin/apps")
